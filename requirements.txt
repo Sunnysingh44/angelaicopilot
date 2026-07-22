@@ -1,0 +1,7 @@
+docling
+qdrant-client
+ollama
+pandas
+openpyxl
+llama-index
+python-dotenv
