@@ -1,0 +1,39 @@
+{
+  "folders": [
+    {
+      "path": "/home/sunny/AngelInvestorCopilot"
+    }
+  ],
+  "settings": {
+    "python.defaultInterpreterPath": "/home/sunny/AngelInvestorCopilot/.venv/bin/python",
+    "python.testing.pytestEnabled": true,
+    "python.testing.pytestArgs": [
+      "tests"
+    ],
+    "python.testing.unittestEnabled": false,
+    "python.analysis.typeCheckingMode": "basic",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.fixAll.ruff": "always",
+      "source.organizeImports.ruff": "always"
+    },
+    "files.exclude": {
+      "**/__pycache__": true,
+      "**/.pytest_cache": true
+    },
+    "search.exclude": {
+      "**/.venv": true
+    },
+    "terminal.integrated.defaultProfile.linux": "bash"
+  },
+  "extensions": {
+    "recommendations": [
+      "ms-python.python",
+      "ms-python.vscode-pylance",
+      "charliermarsh.ruff",
+      "ms-azuretools.vscode-docker",
+      "eamodio.gitlens",
+      "continue.continue"
+    ]
+  }
+}

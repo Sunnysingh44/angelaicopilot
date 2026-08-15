@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore:Mean of empty slice:RuntimeWarning:docling.*",
+    "ignore:All-NaN slice encountered:RuntimeWarning:numpy.*",
+    "ignore:This field is deprecated:DeprecationWarning:docling.*",
+    "ignore:deprecated:DeprecationWarning:docling.*",
+    "ignore:`torch.jit.script_method` is deprecated:DeprecationWarning:torch.*",
+]
+markers = [
+    "slow: double-parses a document; skip on the inner loop with -m 'not slow'",
+]
