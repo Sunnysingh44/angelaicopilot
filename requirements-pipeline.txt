@@ -1,0 +1,18 @@
+# Document processing pipeline requirements
+# This file includes dependencies needed for the document pipeline
+
+# Core dependencies
+docling>=0.10.0
+sqlite3
+pathlib
+dataclasses
+
+# For testing
+pytest>=7.0.0
+pytest-mock>=3.0.0
+
+# For logging
+logging
+
+# For type hints
+typing
