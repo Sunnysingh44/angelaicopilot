@@ -2,21 +2,22 @@
 Unified document parser for business documents.
 
 This module provides a single parser capable of parsing supported business
-documents (PDF, DOCX, PPTX) into Markdown using Docling.
+documents (PDF, DOCX, PPTX, XLSX) into Markdown using Docling and other libraries.
 """
 
+import hashlib
+import time
 from dataclasses import dataclass
 from pathlib import Path
-import time
-import hashlib
 
 from docling.document_converter import DocumentConverter
 
 from app.parsers.exceptions import (
     FileNotFoundError,
-    UnsupportedDocumentError,
     ParsingError,
+    UnsupportedDocumentError,
 )
+from app.parsers.xlsx_parser import XlsxParser
 
 
 @dataclass
@@ -37,6 +38,7 @@ class DocumentParser:
     def __init__(self):
         """Initialize the document parser."""
         self._converter = DocumentConverter()
+        self._xlsx_parser = XlsxParser()
 
     def parse(self, path: Path) -> ParseResult:
         """
@@ -63,9 +65,27 @@ class DocumentParser:
 
         # Get file extension
         extension = path.suffix.lower()
-        if extension not in [".pdf", ".docx", ".pptx"]:
+
+        # Handle different file types
+        if extension == ".xlsx":
+            # Use XLSX parser for Excel files
+            return self._xlsx_parser.parse(path)
+        elif extension in [".pdf", ".docx", ".pptx"]:
+            # Use Docling for PDF, DOCX, and PPTX files
+            return self._parse_with_docling(path)
+        else:
             raise UnsupportedDocumentError(f"Unsupported document type: {extension}")
 
+    def _parse_with_docling(self, path: Path) -> ParseResult:
+        """
+        Parse document using Docling (for PDF, DOCX, PPTX).
+
+        Args:
+            path: Path to the document file
+
+        Returns:
+            ParseResult containing the parsed content and metadata
+        """
         start_time = time.time()
         try:
             # Convert document to markdown using Docling
@@ -93,7 +113,7 @@ class DocumentParser:
             if hasattr(doc, "pages") and doc.pages:
                 pages = len(doc.pages)
 
-            document_type = extension[1:]  # Remove the dot
+            document_type = path.suffix[1:]  # Remove the dot
             parser = "docling"
             processing_time = time.time() - start_time
 
