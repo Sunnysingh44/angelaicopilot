@@ -2,6 +2,7 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--tb=short", "-q"]
+asyncio_mode = "auto"
 filterwarnings = [
     "ignore:Mean of empty slice:RuntimeWarning:docling.*",
     "ignore:All-NaN slice encountered:RuntimeWarning:numpy.*",

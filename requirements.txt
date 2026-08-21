@@ -6,3 +6,4 @@ openpyxl
 llama-index
 python-dotenv
 watchdog
+pytest-asyncio
