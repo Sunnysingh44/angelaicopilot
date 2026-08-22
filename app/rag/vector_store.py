@@ -15,9 +15,9 @@ Design notes
 - Honest counts: deletion reports how many points were removed by counting
   the checksum filter *before* deleting (Qdrant's delete API does not
   return match counts).
-
-Search/retrieval is intentionally out of scope -- that lands with the
-retrieval task.
+- Search is exposed as the thin ``search()`` pass-through added for the
+  retrieval task; relevance interpretation, evidence assembly and answer
+  generation stay out of scope for this module.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from qdrant_client.models import (
     FilterSelector,
     MatchValue,
     PointStruct,
+    ScoredPoint,
     VectorParams,
 )
 
@@ -146,6 +147,31 @@ class QdrantVectorStore:
             ).count
         except UnexpectedResponse:
             return 0
+
+    def search(
+        self,
+        query_vector: Sequence[float],
+        limit: int,
+        query_filter: Filter | None = None,
+    ) -> list[ScoredPoint]:
+        """Return the nearest points for a query vector, best match first.
+
+        Scores are Qdrant's own (cosine similarity for this collection) and
+        each point's payload carries the provenance fields written at ingest
+        time. Added for the retrieval task -- see the module docstring.
+
+        Args:
+            query_vector: Embedding of the query, config.vector_size long.
+            limit: Maximum number of points to return.
+            query_filter: Optional Qdrant filter restricting the search.
+        """
+        return self.client.search(
+            collection_name=self.config.collection_name,
+            query_vector=query_vector,
+            limit=limit,
+            query_filter=query_filter,
+            with_payload=True,
+        )
 
     # -- writes ------------------------------------------------------------
 
