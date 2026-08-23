@@ -8,8 +8,6 @@ structured, traceable evidence packages. Fully offline: uses deterministic
 fake retrieval results only. No Ollama service or vector database required.
 """
 
-import sys
-
 from app.rag.evidence import EvidenceItem, EvidencePackage, assemble_evidence
 
 
@@ -445,11 +443,37 @@ class TestEvidenceAssembly:
         assert item.metadata["key"] == "value"
 
     def test_no_llm_imports(self):
-        """Test that no LLM-related modules are imported (boundary test)."""
-        llm_modules = ["openai", "ollama", "transformers", "torch", "tensorflow"]
+        """Test that the evidence module does not import LLM stack modules.
 
-        for module_name in llm_modules:
-            assert module_name not in sys.modules, f"Unexpected import of {module_name}"
+        Static AST check of app/rag/evidence.py's own imports. Asserting on
+        the interpreter's global sys.modules is order-dependent: the parser
+        tests legitimately load torch/transformers via RapidOCR, which would
+        fail this in any full-suite run.
+        """
+        import ast
+        import pathlib
+
+        # tests/unit/rag/test_evidence.py -> parents: [rag, unit, tests, ROOT]
+        root = pathlib.Path(__file__).resolve().parents[3]
+        evidence_file = root / "app" / "rag" / "evidence.py"
+
+        banned = {
+            "openai",
+            "ollama",
+            "transformers",
+            "torch",
+            "tensorflow",
+            "sentence_transformers",
+        }
+        imported: set[str] = set()
+        for node in ast.walk(ast.parse(evidence_file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+
+        leaked = imported & banned
+        assert not leaked, f"Evidence imports LLM stack: {sorted(leaked)}"
 
     def test_evidence_package_with_mixed_input_types(self):
         """Test assembling evidence from both dict and EvidenceItem inputs."""

@@ -16,3 +16,48 @@ class AppError(Exception):
 
 class LLMError(AppError):
     """Raised when the local LLM service fails (connection, API, or generation errors)."""
+
+
+"""Core exceptions for AngelInvestorCopilot."""
+
+
+class AIInvestorError(Exception):
+    """Base exception class for all AI Investor related errors."""
+
+    pass
+
+
+class DocumentProcessingError(AIInvestorError):
+    """Raised when document processing fails."""
+
+    pass
+
+
+class EmbeddingGenerationError(AIInvestorError):
+    """Raised when embedding generation fails."""
+
+    pass
+
+
+class VectorDatabaseError(AIInvestorError):
+    """Raised when vector database operations fail."""
+
+    pass
+
+
+class RetrievalError(AIInvestorError):
+    """Raised when document retrieval fails."""
+
+    pass
+
+
+class EvidenceAssemblyError(AIInvestorError):
+    """Raised when evidence assembly fails."""
+
+    pass
+
+
+class ExternalServiceError(AIInvestorError):
+    """Raised when external services (like Ollama) fail."""
+
+    pass
