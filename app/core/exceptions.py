@@ -61,3 +61,27 @@ class ExternalServiceError(AIInvestorError):
     """Raised when external services (like Ollama) fail."""
 
     pass
+
+
+class LLMServiceError(AIInvestorError):
+    """Raised when the LLM service encounters an error"""
+
+    pass
+
+
+class InvalidStructuredOutputError(LLMServiceError):
+    """Raised when the LLM returns invalid structured output"""
+
+    pass
+
+
+class InvestmentAnalysisError(AIInvestorError):
+    """Raised when investment analysis operations fail"""
+
+    pass
+
+
+class PromptBuildingError(AIInvestorError):
+    """Raised when prompt building fails"""
+
+    pass
