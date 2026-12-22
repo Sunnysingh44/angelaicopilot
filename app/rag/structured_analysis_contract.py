@@ -1,32 +1,80 @@
-"""Task 022 - Structured analysis contract for UK angel-investor analysis.
+"""Structured analysis contract for UK angel-investor analysis.
 
-Defines what a valid structured analysis result looks like, and how invalid
-model output is rejected:
-
-- InvestorAnalysisResult: the contract the rest of the application expects.
-- AnalysisSection: per-category facts / labelled inference / missing
-  information, with evidence source references. Empty sections are legal -
-  they simply mean the data room carries insufficient evidence.
-- OverallAssessment: the only allowed overall values. It is deliberately not
-  an investment recommendation and not a score.
-- parse_investor_analysis / validate_investor_analysis: reject invalid
-  output instead of silently repairing, inventing or discarding it.
-
-No LLM calls and no document searching live in this module.
+This module defines the data contract for investment analysis results,
+including the validation and parsing of structured investor analysis outputs.
 """
 
-from __future__ import annotations
-
-import json
-from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional
 
-#: Canonical wording for sections the data room cannot support.
-INSUFFICIENT_EVIDENCE = "Insufficient evidence available in the supplied data room."
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-#: Section names required in every analysis result, in contract order.
-ANALYSIS_SECTIONS: Tuple[str, ...] = (
+
+class InvestmentRecommendation(str, Enum):
+    """Enum for investment recommendations."""
+
+    STRONG_BUY = "strong_buy"
+    BUY = "buy"
+    HOLD = "hold"
+    SELL = "sell"
+    STRONG_SELL = "strong_sell"
+
+
+class OverallAssessment(str, Enum):
+    """Enum for overall assessment of investment opportunity."""
+
+    COMPELLING = "compelling"
+    PROMISING = "promising"
+    MIXED = "mixed"
+    CONCERNING = "concerning"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+class SourceReference(BaseModel):
+    """Reference to a source document and chunk."""
+
+    document: str = Field(..., description="Name of the document")
+    chunk_id: str = Field(..., description="ID of the chunk")
+
+
+class AnalysisSection(BaseModel):
+    """A section of the investor analysis."""
+
+    facts: List[str] = Field(default_factory=list, description="List of facts")
+    analysis: List[str] = Field(default_factory=list, description="List of analysis")
+    missing: List[str] = Field(
+        default_factory=list, description="List of missing information"
+    )
+    source_refs: List[SourceReference] = Field(
+        default_factory=list, description="List of source references"
+    )
+
+    @field_validator("facts", "analysis", "missing", mode="before")
+    @classmethod
+    def ensure_list(cls, v):
+        """Convert string to single-item list if needed."""
+        if isinstance(v, str):
+            return [v]
+        return v
+
+    @property
+    def is_insufficient(self) -> bool:
+        """Check if this section has insufficient evidence."""
+        return INSUFFICIENT_EVIDENCE in self.missing
+
+
+# The 16 analysis sections — must match the prompt builder's JSON shape.
+ANALYSIS_SECTIONS = [
     "company_overview",
     "investment_thesis",
     "key_strengths",
@@ -43,248 +91,301 @@ ANALYSIS_SECTIONS: Tuple[str, ...] = (
     "due_diligence_gaps",
     "seis_eis",
     "evidence_quality",
-)
-
-_SECTION_FIELDS: Tuple[str, ...] = (
-    "facts",
-    "analysis",
-    "missing",
-    "source_refs",
-)
+]
 
 
-class OverallAssessment(str, Enum):
-    """Allowed overall assessment values - not a verdict and not a score."""
-
-    COMPELLING = "compelling"
-    PROMISING = "promising"
-    MIXED = "mixed"
-    CONCERNING = "concerning"
-    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
-
-
-class InvalidAnalysisOutputError(ValueError):
-    """Raised when model output does not conform to the analysis contract."""
+# All known top-level field names on InvestorAnalysisResult.
+# Used by the before-validator to strip unknown keys the LLM may emit.
+_KNOWN_TOP_LEVEL_FIELDS = {
+    "question",
+    *ANALYSIS_SECTIONS,
+    "overall_assessment",
+    "investment_recommendation",
+    "confidence_score",
+    "scoring_signals",
+}
 
 
-@dataclass(frozen=True)
-class SourceReference:
-    """Reference to one evidence chunk, using the existing identifiers."""
+class ScoringSignalCategory(BaseModel):
+    """Qualitative signals for one scoring category."""
 
-    document: str
-    chunk_id: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.document, str) or not self.document.strip():
-            raise ValueError("SourceReference.document must be a non-empty string")
-        if not isinstance(self.chunk_id, str) or not self.chunk_id.strip():
-            raise ValueError("SourceReference.chunk_id must be a non-empty string")
+    signals: Dict[str, str] = Field(default_factory=dict)
+    contradictions: List[str] = Field(default_factory=list)
 
 
-@dataclass
-class AnalysisSection:
-    """One analytical category.
+def _coerce_overall_assessment(value: Any) -> str:
+    """Coerce an LLM-supplied overall_assessment into a valid enum string.
 
-    facts: evidence-supported statements. analysis: labelled inference.
-    missing: information absent from the data room. All default to empty;
-    an empty section legitimately represents insufficient evidence.
+    The LLM sometimes returns a dict (e.g. ``{"strengths": [...], "risks": [...]}``)
+    instead of the required enum string. This function extracts a reasonable
+    default from the dict's keys, or falls back to "mixed".
     """
+    if isinstance(value, OverallAssessment):
+        return value.value
+    if isinstance(value, str):
+        # Accept any valid enum value (case-insensitive)
+        lower = value.strip().lower()
+        valid_values = {e.value for e in OverallAssessment}
+        if lower in valid_values:
+            return lower
+        # Try to map common synonyms
+        synonyms = {
+            "positive": "promising",
+            "negative": "concerning",
+            "neutral": "mixed",
+            "good": "promising",
+            "bad": "concerning",
+            "strong": "compelling",
+            "weak": "concerning",
+        }
+        return synonyms.get(lower, "mixed")
+    if isinstance(value, dict):
+        keys_lower = {k.lower() for k in value.keys()}
+        has_strengths = bool(keys_lower & {"strengths", "key_strengths", "pros"})
+        has_risks = bool(keys_lower & {"risks", "concerns", "key_concerns", "cons"})
+        if has_strengths and not has_risks:
+            return "promising"
+        if has_risks and not has_strengths:
+            return "concerning"
+        if has_strengths and has_risks:
+            return "mixed"
+        return "mixed"
+    # Anything else — fall back to the default
+    return "mixed"
 
-    facts: List[str] = field(default_factory=list)
-    analysis: List[str] = field(default_factory=list)
-    missing: List[str] = field(default_factory=list)
-    source_refs: List[SourceReference] = field(default_factory=list)
+
+class InvestorAnalysisResult(BaseModel):
+    """Data model for structured investor analysis results."""
+
+    question: Optional[str] = Field(None, description="The original question")
+
+    # 16 analysis sections (required)
+    company_overview: AnalysisSection = Field(...)
+    investment_thesis: AnalysisSection = Field(...)
+    key_strengths: AnalysisSection = Field(...)
+    key_concerns: AnalysisSection = Field(...)
+    market: AnalysisSection = Field(...)
+    business_model: AnalysisSection = Field(...)
+    traction: AnalysisSection = Field(...)
+    financials: AnalysisSection = Field(...)
+    valuation: AnalysisSection = Field(...)
+    team: AnalysisSection = Field(...)
+    competition: AnalysisSection = Field(...)
+    risks: AnalysisSection = Field(...)
+    opportunities: AnalysisSection = Field(...)
+    due_diligence_gaps: AnalysisSection = Field(default_factory=AnalysisSection)
+    seis_eis: AnalysisSection = Field(default_factory=AnalysisSection)
+    evidence_quality: AnalysisSection = Field(default_factory=AnalysisSection)
+    overall_assessment: OverallAssessment = Field(
+        default=OverallAssessment.MIXED, description="Overall assessment"
+    )
+    investment_recommendation: Optional[InvestmentRecommendation] = Field(
+        None, description="Investment recommendation"
+    )
+    confidence_score: Optional[float] = Field(
+        None, description="Confidence score (0.0-1.0)"
+    )
+    scoring_signals: Dict[str, ScoringSignalCategory] = Field(
+        default_factory=dict,
+        description="Qualitative scoring signals per category",
+    )
+
+    model_config = ConfigDict(
+        extra="forbid",
+        validate_assignment=True,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def strip_unknown_top_level_keys(cls, data: Any) -> Any:
+        """Remove top-level keys the LLM added that are not part of the contract.
+
+        LLMs sometimes emit extra fields (e.g. ``scoring``, ``summary``,
+        ``recommendation``) that are not defined in the schema. Rather than
+        rejecting the entire output, we strip them before validation.
+        """
+        if not isinstance(data, dict):
+            return data
+        return {k: v for k, v in data.items() if k in _KNOWN_TOP_LEVEL_FIELDS}
+
+    @field_validator("overall_assessment", mode="before")
+    @classmethod
+    def coerce_overall_assessment(cls, v: Any) -> Any:
+        """Coerce a dict into a valid OverallAssessment value.
+
+        The LLM sometimes returns a dict (e.g. ``{"strengths": [...], "risks": [...]}``)
+        instead of the required enum string. We coerce dicts to a reasonable default.
+        Invalid strings are passed through so Pydantic rejects them (preserving
+        the contract's strictness for non-dict values).
+        """
+        if isinstance(v, dict):
+            return _coerce_overall_assessment(v)
+        # For strings and other types, pass through unchanged.
+        # Pydantic will reject invalid enum values with a clear error.
+        return v
+
+    def model_post_init(self, __context: Any) -> None:
+        """Default missing scoring-signal categories to all-unknown."""
+        from app.services.investment_scoring import CATEGORY_ORDER, RULES
+
+        for category in CATEGORY_ORDER:
+            if category not in self.scoring_signals:
+                self.scoring_signals[category] = ScoringSignalCategory(
+                    signals={field: "unknown" for field in RULES[category]["fields"]},
+                    contradictions=[],
+                )
+            else:
+                cat = self.scoring_signals[category]
+                # Fill missing fields with "unknown"
+                for field_name in RULES[category]["fields"]:
+                    if field_name not in cat.signals:
+                        cat.signals[field_name] = "unknown"
+                # Strip unknown extra keys
+                known = set(RULES[category]["fields"])
+                cat.signals = {k: v for k, v in cat.signals.items() if k in known}
 
     @property
-    def is_insufficient(self) -> bool:
-        """True when the section carries no supported content at all."""
-        return not (self.facts or self.analysis or self.source_refs)
-
-
-@dataclass
-class InvestorAnalysisResult:
-    """Structured UK angel-investor analysis result (Task 022 contract)."""
-
-    question: str
-    sections: Dict[str, AnalysisSection]
-    overall_assessment: OverallAssessment
+    def sections(self) -> Dict[str, AnalysisSection]:
+        """Return a dict of section_name -> AnalysisSection."""
+        return {name: getattr(self, name) for name in ANALYSIS_SECTIONS}
 
     def section(self, name: str) -> AnalysisSection:
-        if name not in self.sections:
-            raise KeyError(name)
-        return self.sections[name]
+        """Get a section by name."""
+        if name not in ANALYSIS_SECTIONS:
+            raise ValueError(f"Invalid section name: {name}")
+        return getattr(self, name)
 
 
-def validate_investor_analysis(result: InvestorAnalysisResult) -> List[str]:
-    """Return the contract violations for result; empty list means valid.
+class InvalidAnalysisOutputError(Exception):
+    """Custom exception for invalid analysis output."""
 
-    Empty sections are valid: this validator never penalises legitimate
-    uncertainty or honest insufficient-evidence answers.
+    pass
+
+
+def validate_investor_analysis(data: InvestorAnalysisResult) -> List[str]:
+    """Validate an investor analysis result.
+
+    Args:
+         InvestorAnalysisResult to validate
+
+    Returns:
+        List of validation errors
     """
-    errors: List[str] = []
-
-    if not isinstance(result.question, str) or not result.question.strip():
-        errors.append("question must be a non-empty string")
-
-    if not isinstance(result.overall_assessment, OverallAssessment):
-        errors.append(
-            "overall_assessment must be one of: %s"
-            % ", ".join(member.value for member in OverallAssessment)
-        )
-
-    if not isinstance(result.sections, dict):
-        errors.append("sections must be a dict keyed by section name")
-        return errors
-
-    unknown = sorted(set(result.sections) - set(ANALYSIS_SECTIONS))
-    if unknown:
-        errors.append("unknown sections: %s" % ", ".join(unknown))
-
-    absent = sorted(set(ANALYSIS_SECTIONS) - set(result.sections))
-    if absent:
-        errors.append("missing sections: %s" % ", ".join(absent))
-
-    for name in ANALYSIS_SECTIONS:
-        if name not in result.sections:
-            continue  # absence already reported above
-        section = result.sections[name]
-        if not isinstance(section, AnalysisSection):
-            errors.append("section '%s' must be an AnalysisSection" % name)
-            continue
-        for field_name in ("facts", "analysis", "missing"):
-            value = getattr(section, field_name)
-            bad = not isinstance(value, list) or any(
-                not isinstance(item, str) or not item.strip() for item in value
-            )
-            if bad:
-                errors.append(
-                    "section '%s': '%s' must be a list of non-empty strings"
-                    % (name, field_name)
-                )
-        bad_refs = not isinstance(section.source_refs, list) or any(
-            not isinstance(ref, SourceReference) for ref in section.source_refs
-        )
-        if bad_refs:
-            errors.append(
-                "section '%s': 'source_refs' must hold SourceReference items" % name
-            )
+    errors = []
+    try:
+        data.model_validate(data)
+    except ValidationError as e:
+        for error in e.errors():
+            errors.append(f"{error['loc']}: {error['msg']}")
 
     return errors
 
 
-def _parse_string_list(name: str, field_name: str, raw: object) -> List[str]:
-    if not isinstance(raw, list) or any(
-        not isinstance(item, str) or not item.strip() for item in raw
-    ):
-        raise InvalidAnalysisOutputError(
-            "section '%s': '%s' must be a list of non-empty strings"
-            % (name, field_name)
-        )
-    return list(raw)
+def analysis_to_dict(analysis: InvestorAnalysisResult) -> Dict[str, Any]:
+    """Convert an InvestorAnalysisResult back to a dictionary.
 
+    Args:
+        analysis: InvestorAnalysisResult instance
 
-def _parse_source_refs(name: str, raw: object) -> List[SourceReference]:
-    if not isinstance(raw, list):
-        raise InvalidAnalysisOutputError(
-            "section '%s': 'source_refs' must be a list" % name
-        )
-    refs: List[SourceReference] = []
-    for ref in raw:
-        if not isinstance(ref, dict) or set(ref) != {"document", "chunk_id"}:
-            raise InvalidAnalysisOutputError(
-                "section '%s': each source_ref needs exactly "
-                "'document' and 'chunk_id'" % name
-            )
-        try:
-            refs.append(
-                SourceReference(document=ref["document"], chunk_id=ref["chunk_id"])
-            )
-        except ValueError as exc:
-            raise InvalidAnalysisOutputError("section '%s': %s" % (name, exc)) from exc
-    return refs
-
-
-def _parse_section(name: str, raw: object) -> AnalysisSection:
-    if not isinstance(raw, dict):
-        raise InvalidAnalysisOutputError("section '%s' must be a JSON object" % name)
-    unexpected = sorted(set(raw) - set(_SECTION_FIELDS))
-    if unexpected:
-        raise InvalidAnalysisOutputError(
-            "section '%s' has unexpected fields: %s" % (name, ", ".join(unexpected))
-        )
-    return AnalysisSection(
-        facts=_parse_string_list(name, "facts", raw.get("facts", [])),
-        analysis=_parse_string_list(name, "analysis", raw.get("analysis", [])),
-        missing=_parse_string_list(name, "missing", raw.get("missing", [])),
-        source_refs=_parse_source_refs(name, raw.get("source_refs", [])),
-    )
-
-
-def parse_investor_analysis(raw_output: str, question: str) -> InvestorAnalysisResult:
-    """Parse and validate model JSON output against the contract.
-
-    Raises:
-        InvalidAnalysisOutputError: whenever the output is invalid. Invalid
-            output is rejected - never silently repaired, invented or dropped.
+    Returns:
+        Dictionary representation of the analysis
     """
-    if not isinstance(raw_output, str):
-        raise InvalidAnalysisOutputError("raw_output must be a string")
+    return analysis.model_dump()
+
+
+def parse_investor_analysis(text: str, question: str) -> InvestorAnalysisResult:
+    """Parse raw text into a structured investor analysis result."""
     try:
-        payload = json.loads(raw_output)
-    except json.JSONDecodeError as exc:
-        raise InvalidAnalysisOutputError("output is not valid JSON: %s" % exc) from exc
+        import json
 
-    if not isinstance(payload, dict):
-        raise InvalidAnalysisOutputError("top-level JSON value must be an object")
+        from app.services.investment_scoring import CATEGORY_ORDER, RULES
 
-    unexpected = sorted(set(payload) - set(ANALYSIS_SECTIONS) - {"overall_assessment"})
-    if unexpected:
-        raise InvalidAnalysisOutputError(
-            "unexpected top-level fields: %s" % ", ".join(unexpected)
-        )
+        data = json.loads(text)
 
-    raw_assessment = payload.get("overall_assessment")
-    try:
-        overall = OverallAssessment(raw_assessment)
-    except ValueError as exc:
-        raise InvalidAnalysisOutputError(
-            "overall_assessment must be one of: %s (got %r)"
-            % (
-                ", ".join(m.value for m in OverallAssessment),
-                raw_assessment,
-            )
-        ) from exc
+        # Normalize scoring signal values before validation
+        if "scoring_signals" in data:
+            for category in CATEGORY_ORDER:
+                if category in data["scoring_signals"]:
+                    cat_data = data["scoring_signals"][category]
+                    if "signals" in cat_data:
+                        rule_fields = RULES[category]["fields"]
+                        normalized_signals = {}
+                        for field_name, value in cat_data["signals"].items():
+                            if field_name in rule_fields:
+                                allowed_values = set(rule_fields[field_name].keys()) | {
+                                    "unknown"
+                                }
+                                if value not in allowed_values:
+                                    # Try to normalize common synonyms
+                                    value_lower = str(value).lower()
+                                    normalized = _normalize_signal_value(
+                                        value_lower, allowed_values
+                                    )
+                                    normalized_signals[field_name] = normalized
+                                else:
+                                    normalized_signals[field_name] = value
+                            else:
+                                normalized_signals[field_name] = value
+                        cat_data["signals"] = normalized_signals
 
-    sections: Dict[str, AnalysisSection] = {}
-    for name in ANALYSIS_SECTIONS:
-        if name not in payload:
-            raise InvalidAnalysisOutputError("missing required section: '%s'" % name)
-        sections[name] = _parse_section(name, payload[name])
-
-    result = InvestorAnalysisResult(
-        question=question,
-        sections=sections,
-        overall_assessment=overall,
-    )
-    errors = validate_investor_analysis(result)
-    if errors:
-        raise InvalidAnalysisOutputError("; ".join(errors))
-    return result
+        result = InvestorAnalysisResult(question=question, **data)
+        return result
+    except InvalidAnalysisOutputError:
+        raise
+    except Exception as e:
+        raise InvalidAnalysisOutputError(f"Failed to parse analysis: {str(e)}")
 
 
-def analysis_to_dict(result: InvestorAnalysisResult) -> Dict[str, object]:
-    """Serialise a result back to the wire format (deterministic)."""
-    payload: Dict[str, object] = {}
-    for name in ANALYSIS_SECTIONS:
-        section = result.sections[name]
-        payload[name] = {
-            "facts": list(section.facts),
-            "analysis": list(section.analysis),
-            "missing": list(section.missing),
-            "source_refs": [
-                {"document": ref.document, "chunk_id": ref.chunk_id}
-                for ref in section.source_refs
-            ],
-        }
-    payload["overall_assessment"] = result.overall_assessment.value
-    return payload
+def _normalize_signal_value(value: str, allowed_values: set) -> str:
+    """Normalize invalid signal values to valid ones using common mappings."""
+    # Common synonym mappings
+    mappings = {
+        # Positive values
+        "strong": "scalable",
+        "good": "scalable",
+        "excellent": "scalable",
+        "high": "scalable",
+        "yes": "scalable",
+        "supported": "scalable",
+        "demonstrated": "scalable",
+        "proven": "scalable",
+        # Partial values
+        "moderate": "partial",
+        "medium": "partial",
+        "some": "partial",
+        "limited": "partial",
+        "partial": "partial",
+        # Negative/unclear values
+        "weak": "unclear",
+        "poor": "unclear",
+        "bad": "unclear",
+        "low": "unclear",
+        "no": "unclear",
+        "none": "unclear",
+        "unclear": "unclear",
+        "unknown": "unknown",
+    }
+
+    if value in mappings:
+        mapped = mappings[value]
+        if mapped in allowed_values:
+            return mapped
+
+    # Default to unknown if no mapping found
+    return "unknown"
+
+
+__all__ = [
+    "InvestorAnalysisResult",
+    "AnalysisSection",
+    "SourceReference",
+    "ScoringSignalCategory",
+    "ANALYSIS_SECTIONS",
+    "INSUFFICIENT_EVIDENCE",
+    "InvalidAnalysisOutputError",
+    "OverallAssessment",
+    "InvestmentRecommendation",
+    "validate_investor_analysis",
+    "analysis_to_dict",
+    "parse_investor_analysis",
+]

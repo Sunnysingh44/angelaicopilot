@@ -68,7 +68,7 @@ class VectorStoreConfig:
     url: str = "http://localhost:6333"
     api_key: str | None = None
     collection_name: str = "angel_investor_copilot"
-    vector_size: int = 384
+    vector_size: int = 768
     batch_size: int = 64
     timeout: float = 30.0
     prefer_grpc: bool = False
@@ -153,7 +153,10 @@ class QdrantVectorStore:
         query_vector: Sequence[float],
         limit: int,
         query_filter: Filter | None = None,
-    ) -> list[ScoredPoint]:
+        *,
+        score_threshold: float | None = None,
+        filter_payload: Dict[str, Any] | None = None,
+    ) -> list[dict]:
         """Return the nearest points for a query vector, best match first.
 
         Scores are Qdrant's own (cosine similarity for this collection) and
@@ -164,14 +167,51 @@ class QdrantVectorStore:
             query_vector: Embedding of the query, config.vector_size long.
             limit: Maximum number of points to return.
             query_filter: Optional Qdrant filter restricting the search.
+            score_threshold: Minimum cosine similarity for a returned point.
+            filter_payload: Optional payload field equality conditions (the
+                Retriever's filter interface), combined with query_filter.
         """
-        return self.client.search(
+        result = self.client.query_points(
             collection_name=self.config.collection_name,
-            query_vector=query_vector,
+            query=query_vector,
+            query_filter=self._combine_filters(query_filter, filter_payload),
             limit=limit,
-            query_filter=query_filter,
+            score_threshold=score_threshold,
             with_payload=True,
         )
+        return [self._to_retrieved_chunk(point) for point in result.points]
+
+    @staticmethod
+    def _to_retrieved_chunk(point: ScoredPoint) -> dict:
+        """Convert a Qdrant point to the Retriever's RetrievedChunk shape."""
+        payload = point.payload or {}
+        return {
+            "chunk_id": str(payload.get("chunk_id", point.id)),
+            "content": str(payload.get("content", "")),
+            "score": float(point.score),
+            "document_checksum": str(payload.get("document_checksum", "")),
+            "filename": str(payload.get("filename", "")),
+            "chunk_index": int(payload.get("chunk_index", 0)),
+            "document_type": str(payload.get("document_type", "")),
+            "section": str(payload.get("section", "")),
+            "page": str(payload.get("page", "")),
+        }
+
+    @staticmethod
+    def _combine_filters(
+        query_filter: Filter | None,
+        filter_payload: Dict[str, Any] | None,
+    ) -> Filter | None:
+        """Merge the Qdrant filter with payload equality conditions."""
+        if not filter_payload:
+            return query_filter
+        conditions = [
+            FieldCondition(key=str(key), match=MatchValue(value=value))
+            for key, value in filter_payload.items()
+        ]
+        if query_filter is None:
+            return Filter(must=conditions)
+        return Filter(must=[query_filter, *conditions])
 
     # -- writes ------------------------------------------------------------
 

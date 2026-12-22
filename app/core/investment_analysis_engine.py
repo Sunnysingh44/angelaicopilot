@@ -81,8 +81,8 @@ class InvestmentAnalysisEngine:
             self._evidence_count(evidence),
         )
 
-        prompt = self._build_prompt(question, evidence)
-        raw = self._call_llm(prompt)
+        prompt_result = self._build_prompt(question, evidence)
+        raw = self._call_llm(prompt_result)
         result = self._parse_and_validate(raw, question)
 
         self.logger.info(
@@ -96,8 +96,12 @@ class InvestmentAnalysisEngine:
     # ------------------------------------------------------------------ #
 
     def _build_prompt(self, question: str, evidence: Any) -> Any:
+        """Build the prompt using the injected prompt builder.
+
+        Returns a PromptConstructionResult with system_prompt and user_prompt.
+        """
         try:
-            prompt = self.prompt_builder(question, evidence)
+            prompt_result = self.prompt_builder(question, evidence)
         except PromptBuildingError:
             raise
         except Exception as exc:  # unexpected builder failure -> typed error
@@ -105,13 +109,47 @@ class InvestmentAnalysisEngine:
             raise PromptBuildingError(
                 f"prompt build failed: {type(exc).__name__}"
             ) from exc
-        if prompt is None or not str(prompt).strip():
-            raise PromptBuildingError("prompt builder returned an empty prompt")
-        return prompt
 
-    def _call_llm(self, prompt: Any) -> str:
+        # Validate that we got a PromptConstructionResult
+        if prompt_result is None:
+            raise PromptBuildingError("prompt builder returned None")
+
+        # Validate user_prompt exists and is non-empty
+        user_prompt = getattr(prompt_result, "user_prompt", None)
+        if user_prompt is None or not str(user_prompt).strip():
+            raise PromptBuildingError("prompt builder returned an empty user_prompt")
+
+        return prompt_result
+
+    def _call_llm(self, prompt_result: Any) -> str:
+        """Call the LLM service with the prompt result.
+
+        Extracts system_prompt and user_prompt from the PromptConstructionResult
+        and passes them to the LLM service.
+
+        Args:
+            prompt_result: PromptConstructionResult with system_prompt and user_prompt
+
+        Returns:
+            The raw LLM response text
+        """
         try:
-            raw = self.llm_service.generate(prompt)
+            # Extract prompts from the PromptConstructionResult
+            system_prompt = getattr(prompt_result, "system_prompt", None)
+            user_prompt = getattr(prompt_result, "user_prompt", None)
+
+            # Call the LLM service with extracted prompts
+            # OllamaService.generate() signature:
+            #   generate(prompt, system_prompt=None, model=None, json_format=False)
+            response = self.llm_service.generate(
+                str(user_prompt),
+                system_prompt=system_prompt,
+                json_format=True,
+            )
+
+            # Extract text from OllamaResponse
+            raw = response.text if hasattr(response, "text") else str(response)
+
         except LLMServiceError:
             self.logger.error("llm service failure during investment analysis")
             raise
@@ -126,6 +164,7 @@ class InvestmentAnalysisEngine:
         return str(raw)
 
     def _parse_and_validate(self, raw: str, question: str) -> InvestorAnalysisResult:
+        """Parse and validate the LLM response against the analysis contract."""
         cleaned = self._extract_json_object(self._unwrap_code_fence(raw))
         try:
             return parse_investor_analysis(cleaned, question)
@@ -179,6 +218,7 @@ class InvestmentAnalysisEngine:
 
     @staticmethod
     def _evidence_count(evidence: Any) -> int:
+        """Count evidence items from various container types."""
         if isinstance(evidence, (list, tuple)):
             return len(evidence)
         for attr in ("items", "chunks", "excerpts"):

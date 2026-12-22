@@ -1,4 +1,4 @@
-"""Investment Memo Builder (Task 025).
+"""Investment Memo Builder (Task 025, extended TASK 028).
 
 Orchestration and presentation layer that combines the outputs of the
 existing Angel Investor Copilot pipeline -- investor analysis, evidence
@@ -19,6 +19,17 @@ This module deliberately does **not**:
 It only validates, arranges, preserves and presents data that has already
 been produced upstream.  No facts, evidence or citations are ever
 invented: anything that is unavailable upstream stays absent.
+
+TASK 028 extensions (backwards compatible):
+
+* the memo carries the canonical analysis's prose blocks --
+  ``opportunities``, ``due_diligence_gaps``, ``seis_eis`` and
+  ``evidence_quality`` -- and renders them as dedicated sections;
+* when no investment score exists *and* the caller recorded why
+  (``score_note``), the rendered memo states honestly that the score and
+  recommendation are not available and why -- never a fabricated value,
+  never a silently omitted section.  Callers that do not pass a note keep
+  the previous omit-when-empty behaviour unchanged.
 
 The builder accepts the existing pipeline objects directly.  Canonical
 memo value types are provided for callers that do not have the upstream
@@ -144,6 +155,15 @@ class InvestmentMemo:
     Every field mirrors the data supplied by the caller.  Fields without
     upstream data stay empty/``None`` -- the builder never fills gaps
     with invented content.
+
+    TASK 028 fields (all optional, defaults keep existing construction
+    working):
+
+    * ``opportunities`` / ``due_diligence_gaps`` / ``seis_eis`` /
+      ``evidence_quality`` -- prose blocks from the canonical analysis;
+    * ``score_note`` -- why no score exists (when applicable); rendered
+      as an honest "not available" statement rather than a fabricated or
+      silently omitted score.
     """
 
     company_name: str | None
@@ -158,6 +178,11 @@ class InvestmentMemo:
     score_breakdown: tuple[ScoreComponent, ...]
     recommendation: str | None
     generated_at: datetime
+    opportunities: tuple[str, ...] = ()
+    due_diligence_gaps: tuple[str, ...] = ()
+    seis_eis: tuple[str, ...] = ()
+    evidence_quality: tuple[str, ...] = ()
+    score_note: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +204,11 @@ def build_investment_memo(
     score_breakdown: Sequence[object] = (),
     scoring: object | None = None,
     generated_at: datetime | None = None,
+    opportunities: Sequence[str] = (),
+    due_diligence_gaps: Sequence[str] = (),
+    seis_eis: Sequence[str] = (),
+    evidence_quality: Sequence[str] = (),
+    score_note: str | None = None,
 ) -> InvestmentMemo:
     """Combine existing pipeline outputs into an :class:`InvestmentMemo`.
 
@@ -194,6 +224,10 @@ def build_investment_memo(
 
     ``generated_at`` defaults to the current UTC time; pass an explicit
     value for reproducible output.  Naive datetimes are assumed UTC.
+
+    ``score_note`` (TASK 028) records *why* no score exists; when set and
+    no score is available, the rendered memo states so honestly.  When
+    unset, behaviour is identical to Task 025.
 
     Raises:
         InvalidMemoInputError: For clearly invalid inputs (bad score,
@@ -236,6 +270,10 @@ def build_investment_memo(
     risks_tuple = _validate_str_tuple(risks, "risks")
     key_questions_tuple = _validate_str_tuple(key_questions, "key_questions")
     evidence_items = _as_tuple(evidence, "evidence")
+    opportunities_tuple = _validate_str_tuple(opportunities, "opportunities")
+    dd_gaps_tuple = _validate_str_tuple(due_diligence_gaps, "due_diligence_gaps")
+    seis_eis_tuple = _validate_str_tuple(seis_eis, "seis_eis")
+    evidence_quality_tuple = _validate_str_tuple(evidence_quality, "evidence_quality")
     evidence_tuple = tuple(
         _coerce_evidence(item, index) for index, item in enumerate(evidence_items)
     )
@@ -250,6 +288,12 @@ def build_investment_memo(
 
     generated_at = _validate_generated_at(generated_at)
 
+    note: str | None = (
+        score_note.strip()
+        if isinstance(score_note, str) and score_note.strip()
+        else None
+    )
+
     return InvestmentMemo(
         company_name=company_name,
         executive_summary=_compose_executive_summary(
@@ -258,6 +302,7 @@ def build_investment_memo(
             risks=risks_tuple,
             score=score,
             recommendation=recommendation,
+            score_note=note,
         ),
         investment_thesis=investment_thesis,
         strengths=strengths_tuple,
@@ -269,6 +314,11 @@ def build_investment_memo(
         score_breakdown=breakdown_tuple,
         recommendation=recommendation,
         generated_at=generated_at,
+        opportunities=opportunities_tuple,
+        due_diligence_gaps=dd_gaps_tuple,
+        seis_eis=seis_eis_tuple,
+        evidence_quality=evidence_quality_tuple,
+        score_note=note,
     )
 
 
@@ -284,6 +334,11 @@ def render_memo_markdown(memo: InvestmentMemo) -> str:
     entirely from the memo's fields, so identical memos always render to
     identical strings.  The Markdown string is returned; nothing is
     written to disk (file export is handled by a later task).
+
+    TASK 028: when no score exists but ``memo.score_note`` records why,
+    honest "Not available" statements are rendered for the Investment
+    Score and Recommendation sections; with no note the sections are
+    omitted exactly as in Task 025.
     """
     sections: list[str] = ["# Investment Memo"]
 
@@ -337,6 +392,13 @@ def render_memo_markdown(memo: InvestmentMemo) -> str:
         sections.append(
             f"## Investment Score\n\nOverall: {memo.investment_score:g} / 100"
         )
+    elif memo.score_note:
+        sections.append(
+            "## Investment Score\n\n"
+            f"Not available - {memo.score_note}. No score was fabricated: "
+            "the deterministic scoring engine declined to score on "
+            "insufficient evidence."
+        )
 
     if memo.score_breakdown:
         rows = [
@@ -360,6 +422,34 @@ def render_memo_markdown(memo: InvestmentMemo) -> str:
                 "through unchanged; this builder does not recalculate it."
             )
         sections.append(f"## Recommendation\n\n{body}")
+    elif memo.score_note:
+        sections.append(
+            "## Recommendation\n\n"
+            "Not available - no investment score was produced, so no "
+            "recommendation band can be assigned. This is an honest "
+            "result: the evidence was insufficient to recommend."
+        )
+
+    if memo.opportunities:
+        body = "\n".join(f"- {item}" for item in memo.opportunities)
+        sections.append(f"## Key Opportunities\n\n{body}")
+
+    if memo.due_diligence_gaps:
+        body = "\n".join(f"- {item}" for item in memo.due_diligence_gaps)
+        sections.append(f"## Due Diligence Gaps\n\n{body}")
+
+    if memo.seis_eis:
+        body = "\n".join(f"- {item}" for item in memo.seis_eis)
+        sections.append(
+            "## SEIS/EIS\n\n"
+            + body
+            + "\n\n_No definitive SEIS/EIS eligibility conclusion is made; "
+            "professional legal/tax confirmation is required._"
+        )
+
+    if memo.evidence_quality:
+        body = "\n".join(f"- {item}" for item in memo.evidence_quality)
+        sections.append(f"## Evidence Quality\n\n{body}")
 
     stamp = memo.generated_at.isoformat().replace("+00:00", "Z")
     sections.append(
@@ -382,10 +472,13 @@ def _compose_executive_summary(
     risks: tuple[str, ...],
     score: float | None,
     recommendation: str | None,
+    score_note: str | None = None,
 ) -> str | None:
     """Build a concise summary from the supplied data only.
 
     Returns ``None`` when there is nothing factual to summarise.
+    When ``score_note`` is supplied it is used to explain an absent or
+    partial score honestly; without it the Task 025 wording is kept.
     """
     sentences: list[str] = []
     subject = company_name if company_name else "The target company"
@@ -395,11 +488,19 @@ def _compose_executive_summary(
             f"{subject} received an investment score of {score:g}/100, "
             f'placing the opportunity in the "{recommendation}" band.'
         )
+        if score_note:
+            sentences.append(f"Note: {score_note}.")
     elif company_name:
-        sentences.append(
-            f"{company_name} has been through the analysis pipeline, but "
-            "no investment score was supplied."
-        )
+        if score_note:
+            sentences.append(
+                f"{company_name} has been through the analysis pipeline, but "
+                f"no investment score is available: {score_note}."
+            )
+        else:
+            sentences.append(
+                f"{company_name} has been through the analysis pipeline, but "
+                "no investment score was supplied."
+            )
 
     if strengths:
         sentences.append(f"Key strengths include {_join_english(strengths[:3])}.")

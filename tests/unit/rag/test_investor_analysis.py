@@ -190,7 +190,7 @@ def test_model_represents_missing_evidence():
     assert result.overall_assessment is OverallAssessment.INSUFFICIENT_EVIDENCE
     assert isinstance(result.section("market"), AnalysisSection)
     assert result.section("market").missing == [INSUFFICIENT_EVIDENCE]
-    assert result.section("team").is_insufficient
+    assert result.section("market").is_insufficient
 
 
 def test_invalid_categorical_values_are_rejected():

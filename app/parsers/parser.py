@@ -19,6 +19,12 @@ from app.parsers.exceptions import (
 )
 from app.parsers.xlsx_parser import XlsxParser
 
+DOCUMENT_TYPE_BY_EXTENSION = {
+    ".pdf": "pdf",
+    ".docx": "docx",
+    ".pptx": "pptx",
+}
+
 
 @dataclass
 class ParseResult:
@@ -67,9 +73,20 @@ class DocumentParser:
         extension = path.suffix.lower()
 
         # Handle different file types
+        # Handle different file types
         if extension == ".xlsx":
-            # Use XLSX parser for Excel files
-            return self._xlsx_parser.parse(path)
+            # XLSX files go through the dedicated parser; wrap its result in
+            # this module's canonical ParseResult so downstream validation
+            # (app.core.metadata.extract_metadata) sees one consistent type.
+            result = self._xlsx_parser.parse(path)
+            return ParseResult(
+                markdown=result.markdown,
+                pages=result.pages,
+                document_type=result.document_type,
+                parser=result.parser,
+                processing_time=result.processing_time,
+                checksum=result.checksum,
+            )
         elif extension in [".pdf", ".docx", ".pptx"]:
             # Use Docling for PDF, DOCX, and PPTX files
             return self._parse_with_docling(path)
@@ -78,56 +95,46 @@ class DocumentParser:
 
     def _parse_with_docling(self, path: Path) -> ParseResult:
         """
-        Parse document using Docling (for PDF, DOCX, PPTX).
+        Parse document using Docling (for PDF, DOCX, and PPTX).
 
         Args:
             path: Path to the document file
 
         Returns:
             ParseResult containing the parsed content and metadata
+
+        Raises:
+            ParsingError: If Docling fails to convert the document.
         """
         start_time = time.time()
         try:
-            # Convert document to markdown using Docling
-            doc = self._converter.convert(path)
+            conversion = self._converter.convert(str(path))
+            # Docling's documented export. This is the ONLY supported way to
+            # obtain Markdown from the document model; serialising the model
+            # with str()/repr() leaks internal object representations
+            # (TextElement/RefItem/ContentLayer/...) into the evidence
+            # pipeline. (TASK 028)
+            markdown = conversion.document.export_to_markdown()
+        except Exception as exc:  # pragma: no cover - docling failure path
+            raise ParsingError(
+                f"Docling conversion failed for {path.name}: {exc}"
+            ) from exc
 
-            # Handle different Docling API versions
-            try:
-                # Try to get text content from docling's text attribute
-                markdown = doc.text
-            except AttributeError:
-                # Try different ways to get the text content based on Docling version
-                if hasattr(doc, "get_text") and callable(getattr(doc, "get_text")):
-                    markdown = doc.get_text()
-                elif hasattr(doc, "body"):
-                    # For newer Docling versions, try to access body content
-                    markdown = str(doc.body)
-                elif hasattr(doc, "text"):
-                    markdown = doc.text
-                else:
-                    # Fallback - try to get the string representation
-                    markdown = str(doc)
+        if not isinstance(markdown, str) or not markdown.strip():
+            raise ParsingError(f"Docling produced no text for {path.name}")
 
-            # Get page count
-            pages = 1
-            if hasattr(doc, "pages") and doc.pages:
-                pages = len(doc.pages)
+        processing_time = time.time() - start_time
+        pages = len(getattr(conversion, "pages", []) or []) or 1
+        document_type = DOCUMENT_TYPE_BY_EXTENSION.get(
+            path.suffix.lower(), path.suffix.lower().lstrip(".")
+        )
+        checksum = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
 
-            document_type = path.suffix[1:]  # Remove the dot
-            parser = "docling"
-            processing_time = time.time() - start_time
-
-            # Calculate checksum
-            checksum = hashlib.sha256(markdown.encode()).hexdigest()
-
-            return ParseResult(
-                markdown=markdown,
-                pages=pages,
-                document_type=document_type,
-                parser=parser,
-                processing_time=processing_time,
-                checksum=checksum,
-            )
-
-        except Exception as exc:
-            raise ParsingError(f"Failed to parse document: {str(exc)}") from exc
+        return ParseResult(
+            markdown=markdown,
+            pages=pages,
+            document_type=document_type,
+            parser="docling",
+            processing_time=processing_time,
+            checksum=checksum,
+        )
