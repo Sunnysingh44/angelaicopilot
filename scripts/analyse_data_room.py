@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.investment_analysis_engine import InvestmentAnalysisEngine
-from app.core.markdown_export import export_markdown
+from app.core.markdown_export import path_id, write_markdown
 from app.embeddings.service import EmbeddingConfig, EmbeddingService
 from app.llm.config import LLMSettings
 from app.llm.service import LocalLLMService
@@ -1435,21 +1435,22 @@ def build_investment_service(
     return service, retrieval
 
 
-def memo_output_path(company: str, export_root: Path) -> Path:
-    """Return the memo location: export_root/company/investment_memo.md."""
-    return export_root / company / "investment_memo.md"
+def memo_output_path(data_room: Path, export_root: Path) -> Path:
+    """Return export_root/<company>/<data-room id>/investment_memo.md.
+
+    The id comes from the resolved data-room path, so two data rooms with
+    the same folder name keep separate memos.
+    """
+    company = derive_company_identifier(data_room)
+    return export_root / company / path_id(data_room) / "investment_memo.md"
 
 
 def export_investment_memo(
-    memo: "InvestmentMemo", company: str, export_root: Path
+    memo: "InvestmentMemo", data_room: Path, export_root: Path
 ) -> Path:
-    """Render the memo with the existing renderer, write with the exporter.
-
-    The anchor path makes export_markdown place the file at
-    export_root/company/investment_memo.md.
-    """
+    """Render the memo with the existing renderer, write with the exporter."""
     markdown = render_memo_markdown(memo)
-    return export_markdown(markdown, Path(company) / "investment_memo.md", export_root)
+    return write_markdown(markdown, memo_output_path(data_room, export_root))
 
 
 def _display_name(metadata: object) -> str:
@@ -1581,7 +1582,7 @@ def main(argv: list[str]) -> int:
     finally:
         retrieval.close()
 
-    output_path = export_investment_memo(memo, company, export_root)
+    output_path = export_investment_memo(memo, data_room, export_root)
     print()
     print_summary(memo, output_path)
     return EXIT_OK
