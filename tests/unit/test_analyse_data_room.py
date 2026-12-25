@@ -252,11 +252,12 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     exporter = types.ModuleType("app.core.markdown_export")
     exporter.calls = []
 
-    def export_markdown(markdown, original_path, output_root):
-        exporter.calls.append((markdown, Path(original_path), Path(output_root)))
-        return Path(output_root) / Path(original_path)
+    def write_markdown(markdown, output_file):
+        exporter.calls.append((markdown, Path(output_file)))
+        return Path(output_file)
 
-    exporter.export_markdown = export_markdown
+    exporter.write_markdown = write_markdown
+    exporter.path_id = lambda path: path.resolve().parent.name
 
     chunking = types.ModuleType("app.rag.chunking")
     chunking.Chunker = _RecordingChunker
@@ -479,17 +480,32 @@ def test_memo_exported_through_existing_exporter(stubbed_app_modules, tmp_path):
     assert _happy(room, stubbed_app_modules) == 0
     assert memo_module.render_calls == 1
     assert len(exporter.calls) == 1
-    markdown, anchor, root = exporter.calls[0]
+    markdown, output_file = exporter.calls[0]
     assert markdown == "# Investment Memo"
-    assert anchor == Path("Acme_Corp") / "investment_memo.md"
-    assert root.name == "exports"
+    assert output_file.parts[-4:] == (
+        "exports",
+        "Acme_Corp",
+        tmp_path.name,
+        "investment_memo.md",
+    )
 
 
 def test_output_path_is_beneath_data_exports(stubbed_app_modules):
     runner = stubbed_app_modules.runner
     export_root = Path("data") / "exports"
-    path = runner.memo_output_path("Bug_Biome", export_root)
-    assert path == Path("data/exports/Bug_Biome/investment_memo.md")
+    path = runner.memo_output_path(Path("rooms") / "Bug_Biome", export_root)
+    assert path == Path("data/exports/Bug_Biome/rooms/investment_memo.md")
+
+
+def test_same_named_data_rooms_export_separate_memos(stubbed_app_modules, tmp_path):
+    exporter = stubbed_app_modules.modules["app.core.markdown_export"]
+    exporter.calls.clear()
+    for parent in ("clients", "archive"):
+        (tmp_path / parent).mkdir()
+        room = _data_room(tmp_path / parent, "a.pdf")
+        assert _happy(room, stubbed_app_modules) == 0
+    first, second = (output_file for _, output_file in exporter.calls)
+    assert first != second
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +806,7 @@ def test_runner_reuses_existing_components():
         "from app.services.document_watcher import SUPPORTED_EXTENSIONS",
         "from app.services.investment_analysis import",
         "from app.services.investment_memo import",
-        "from app.core.markdown_export import export_markdown",
+        "from app.core.markdown_export import path_id, write_markdown",
         "from app.rag.chunking import",
     ):
         assert reused in RUNNER_SOURCE

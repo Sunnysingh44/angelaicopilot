@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.database.catalogue import DocumentCatalogue
+from app.parsers.parser import ParseResult
 from app.services.document_pipeline import (
     BatchReport,
     DocumentPipeline,
@@ -190,3 +191,39 @@ def test_context_manager_closes_catalogue(temp_dirs):
             pass
 
     mock_close.assert_called_once()
+
+
+def test_same_stem_documents_keep_their_own_markdown(pipeline, tmp_path):
+    """Each catalogue record points at the Markdown of its own source."""
+    pipeline.catalogue.initialise()
+    pipeline.parser = MagicMock()
+    pipeline.parser.parse.side_effect = lambda path: ParseResult(
+        markdown=path.read_text(),
+        pages=1,
+        document_type="unknown",
+        parser="stub",
+        processing_time=0.0,
+        checksum="",
+    )
+    sources = [tmp_path / "deck.pdf", tmp_path / "deck.docx"]
+    for source in sources:
+        source.write_text(f"content of {source.name}")
+
+    report = pipeline.process_documents(sources)
+
+    assert report.ok
+    for source, record in zip(sources, report.processed, strict=True):
+        assert Path(record.markdown_path).read_text() == f"content of {source.name}"
+
+
+def test_markdown_source_is_rejected_before_export(pipeline, tmp_path):
+    """A .md source fails at parse, so it never reaches the exporter."""
+    pipeline.catalogue.initialise()
+    source = tmp_path / "notes.md"
+    source.write_text("# Notes")
+
+    with pytest.raises(PipelineError) as error:
+        pipeline.process_document(source)
+
+    assert error.value.stage == "parse"
+    assert not list(pipeline.output_root.rglob("*.md"))
